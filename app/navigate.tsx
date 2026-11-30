@@ -1,18 +1,18 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { AppState, Platform, View } from "react-native";
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { analyze, walkDuration } from "../src/analysis";
 import { addEvent, database, getTrial, readTrial, write } from "../src/db";
-import MapView, { Marker, Polyline, type MapHandle } from "../src/map";
+import NavigationMap from "../src/navigationMap";
+import { navigationBearing, type NavigationMapMode } from "../src/navigationMapData";
 import { beginGps, endGps, gpsRunning, nearDestination, requestLocation } from "../src/recording";
-import { project, routeColors } from "../src/routes";
-import { Body, Button, Card, Label, MapAttribution, Metric, Notice, Screen, Title, confirmAction, displayStatus, duration, message, palette, styles } from "../src/ui";
+import { project } from "../src/routes";
+import { Body, Button, Card, Label, Metric, Notice, Screen, Title, confirmAction, displayStatus, duration, message, palette, styles } from "../src/ui";
 import { checkClock, command, drainWatch, finishTrial, watchStatus } from "../src/watch";
 
 type Walk = NonNullable<Awaited<ReturnType<typeof readTrial>>>;
 export default function Navigate() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const map = useRef<MapHandle>(null);
   const clock = useRef(0);
   const [walk, setWalk] = useState<Walk | null>();
   const [now, setNow] = useState(Date.now());
@@ -20,10 +20,9 @@ export default function Navigate() {
   const [recover, setRecover] = useState(false);
   const [busy, setBusy] = useState(false);
   const action = useRef(false);
-  const [follow, setFollow] = useState(true);
+  const [mapMode, setMapMode] = useState<NavigationMapMode>("follow");
   const analysis = useMemo(() => walk ? analyze(walk.gps, walk.hr, walk.events, walk.route) : null, [walk]);
   const last = analysis?.trace.at(-1);
-  const along = useRef(0);
   const watch = watchStatus();
 
   useFocusEffect(useCallback(() => {
@@ -80,13 +79,8 @@ export default function Navigate() {
   const { trial, route, events } = walk;
   const open = ["preparing", "recording", "paused"].includes(trial.status);
   const paused = trial.status === "paused";
-  const match = last ? project(last.point, route) : null;
-  if (match && match.separation < 30) along.current = Math.max(match.along, along.current);
-  let routeDistance = 0;
-  const next = route.segments.find((segment) => {
-    routeDistance += segment.meters;
-    return routeDistance > along.current + 12;
-  })?.end ?? route.geometry[route.geometry.length - 1];
+  const mode = open ? mapMode : "overview";
+  const bearing = navigationBearing(route, last && project(last.point, route), last);
   const deviations = events.filter((e) => ["off_route", "back_on_route"].includes(e.type));
   const watchEvent = events.filter((e) => e.device === "watch" && ["started", "paused", "resumed", "stopped", "error"].includes(e.type)).at(-1);
   const changePause = async () => {
@@ -122,48 +116,54 @@ export default function Navigate() {
   const until = trial.phone_stopped_at_ms ?? now;
   const elapsed = walkDuration(events, startedAt, until);
 
-  return <Screen>
-    <Title>{trial.title}</Title>
-    <Body>{route.labels.join(" · ")} · {displayStatus(trial.status)}</Body>
-    {warning || trial.reason ? <Notice>{warning || trial.reason}</Notice> : null}
-    <View style={styles.map}><MapView ref={map} style={{ flex: 1 }}
-      initialRegion={{ ...route.geometry[0], latitudeDelta: 0.012, longitudeDelta: 0.012 }}
-      region={follow && last ? { ...last.point, latitudeDelta: 0.004, longitudeDelta: 0.004 } : undefined}
-      onMapReady={() => { if (!last) map.current?.fitToCoordinates(route.geometry, {
-        edgePadding: { left: 25, right: 25, top: 30, bottom: 30 }, animated: false,
-      }); }}>
-      <Polyline coordinates={route.geometry} strokeColor={routeColors[route.labels[0]]} strokeWidth={4} lineDashPattern={[7, 5]} />
-      {analysis?.traceSegments.slice(-500).map((s, i) => <Polyline key={i} coordinates={[s.start, s.end]} strokeColor={palette.green} strokeWidth={4} />)}
-      <Marker coordinate={next} title="Next waypoint" />
-      {last && <Marker coordinate={last.point} title="Last accepted location" pinColor={palette.green} />}
-    </MapView></View>
-    {!walk.routes.demo && <MapAttribution />}
-    <Button title={follow ? "Stop following map" : "Follow position on map"} secondary onPress={() => setFollow(!follow)} />
-    <Card>
-      <View style={styles.row}><Metric label="active time" value={duration(elapsed.active)} />
-        <Metric label="observed distance" value={`${Math.round(analysis?.summary.meters ?? 0)} m`} /></View>
-      {open && trial.phone_started_at_ms && !last && <Body>Waiting for a usable location fix.</Body>}
-      {last && !paused && <Body>Next waypoint near {next.latitude.toFixed(5)}, {next.longitude.toFixed(5)}</Body>}
-      {trial.mode === "gps" && <Body>{Platform.OS === "web" && open ? "GPS-only test. Keep this tab open and visible." : "GPS-only test"}</Body>}
-      {trial.mode === "paired" && <>
-        <Label>Apple Watch</Label>
-        <Body>{trial.watch_stopped_at_ms ? "Workout ended" : watchEvent?.type === "paused" ? "Paused on Watch" : trial.watch_started_at_ms ?
-          (watch.reachable ? "Workout started" : "Workout started · link unavailable") : "Waiting for confirmation on Watch"}</Body>
-        <Body>{walk.hr.length} Watch samples imported</Body>
-      </>}
-    </Card>
-    {deviations.at(-1)?.type === "off_route" && <Notice>You appear to be off the selected route.</Notice>}
-    {last && open && nearDestination(last.point, route) && <Notice>Destination nearby. Finish when you’re ready.</Notice>}
-    {recover && <Card><Label>Location recording was interrupted</Label>
-      <Button title="Resume location recording" onPress={resumeGps} disabled={busy} />
-      <Button title="Close as interrupted" onPress={() => void close(true)} secondary disabled={busy} />
-    </Card>}
-    {trial.status === "preparing" && trial.mode === "paired" && <Button title="Resend start to Watch" secondary onPress={retryStart} />}
-    {open ? <>
-      {trial.phone_started_at_ms && !recover && <Button title={paused ? "Resume walk" : "Pause walk"} onPress={changePause} secondary disabled={busy} />}
-      <Button title="Finish walk" onPress={() => void close(false)} disabled={busy || !trial.phone_started_at_ms} />
-      <Button title="Abandon walk" secondary disabled={busy} onPress={() => confirmAction("Abandon this walk?",
-        "Recorded samples will remain available in trial history.", "Keep walking", "Abandon walk", () => void close(true))} />
-    </> : <Button title="Review trial" onPress={() => router.replace({ pathname: "/trials/[id]", params: { id } })} />}
-  </Screen>;
+  return <View style={styles.screen}>
+    <View style={navigation.map}>
+      <NavigationMap route={route} position={last?.point} bearing={bearing} segments={analysis?.traceSegments ?? []}
+        mode={mode} onExplore={() => setMapMode("explore")} />
+      {open && <Pressable accessibilityRole="button" hitSlop={4}
+        onPress={() => setMapMode(mode === "follow" ? "overview" : "follow")}
+        style={({ pressed }) => [navigation.mapButton, pressed && { opacity: 0.8 }]}>
+        <Text style={navigation.mapButtonText}>{mode === "follow" ? "Route overview" : "Recenter"}</Text>
+      </Pressable>}
+    </View>
+    <ScrollView style={navigation.details} contentContainerStyle={styles.content}>
+      <Label>{trial.title}</Label>
+      <Body>{route.labels.join(" · ")} · {displayStatus(trial.status)}</Body>
+      {warning || trial.reason ? <Notice>{warning || trial.reason}</Notice> : null}
+      {deviations.at(-1)?.type === "off_route" && <Notice>You appear to be off the selected route.</Notice>}
+      {last && open && nearDestination(last.point, route) && <Notice>Destination nearby. Finish when you’re ready.</Notice>}
+      <Card>
+        <View style={styles.row}><Metric label="active time" value={duration(elapsed.active)} />
+          <Metric label="observed distance" value={`${Math.round(analysis?.summary.meters ?? 0)} m`} /></View>
+        {open && trial.phone_started_at_ms && !last && <Body>Waiting for a usable location fix.</Body>}
+        {trial.mode === "gps" && <Body>{Platform.OS === "web" && open ? "GPS-only test. Keep this tab open and visible." : "GPS-only test"}</Body>}
+        {trial.mode === "paired" && <>
+          <Label>Apple Watch</Label>
+          <Body>{trial.watch_stopped_at_ms ? "Workout ended" : watchEvent?.type === "paused" ? "Paused on Watch" : trial.watch_started_at_ms ?
+            (watch.reachable ? "Workout started" : "Workout started · link unavailable") : "Waiting for confirmation on Watch"}</Body>
+          <Body>{walk.hr.length} Watch samples imported</Body>
+        </>}
+      </Card>
+      {recover && <Card><Label>Location recording was interrupted</Label>
+        <Button title="Resume location recording" onPress={resumeGps} disabled={busy} />
+        <Button title="Close as interrupted" onPress={() => void close(true)} secondary disabled={busy} />
+      </Card>}
+      {trial.status === "preparing" && trial.mode === "paired" && <Button title="Resend start to Watch" secondary onPress={retryStart} />}
+      {open ? <>
+        {trial.phone_started_at_ms && !recover && <Button title={paused ? "Resume walk" : "Pause walk"} onPress={changePause} secondary disabled={busy} />}
+        <Button title="Finish walk" onPress={() => void close(false)} disabled={busy || !trial.phone_started_at_ms} />
+        <Button title="Abandon walk" secondary disabled={busy} onPress={() => confirmAction("Abandon this walk?",
+          "Recorded samples will remain available in trial history.", "Keep walking", "Abandon walk", () => void close(true))} />
+      </> : <Button title="Review trial" onPress={() => router.replace({ pathname: "/trials/[id]", params: { id } })} />}
+    </ScrollView>
+  </View>;
 }
+
+const navigation = StyleSheet.create({
+  map: { flex: 1, backgroundColor: "#e4eae2" },
+  details: { flexGrow: 0, maxHeight: "36%", borderTopColor: palette.line, borderTopWidth: 1 },
+  mapButton: { position: "absolute", bottom: 12, right: 12, minHeight: 46, paddingHorizontal: 17,
+    justifyContent: "center", backgroundColor: palette.card, borderColor: palette.line, borderWidth: 1, borderRadius: 23,
+    boxShadow: "0 2px 8px #142c2826" },
+  mapButtonText: { color: palette.green, fontSize: 15, fontWeight: "700" },
+});

@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { encode } from "fast-png";
 import { analyze, walkDuration } from "../src/analysis.ts";
+import { navigationBearing, stableNavigationBearing } from "../src/navigationMapData.ts";
 import { searchPlaces } from "../src/places.ts";
 import { canonicalSamples, manifestMatches, readBatch, readEnvelope, readManifest } from "../src/protocol.ts";
 import { demoRoutes, distance, scoreRoutes, walkingCost } from "../src/routes.ts";
@@ -61,6 +62,27 @@ test("demo has three deterministic choices with a mean versus total trade-off", 
   const candidates = routes.candidates.map((r) => ({ id: r.id, edges: r.segments })).reverse();
   const reversed = scoreRoutes(routes.origin, routes.destination, { ...routes, candidates }, true);
   deepEqual(reversed.choices.map((r) => r.id), routes.choices.map((r) => r.id));
+});
+
+test("navigation points along the upcoming leg until walking course is available", () => {
+  const corner = { latitude: 0, longitude: 0.001 };
+  const turningRoute = { segments: [
+    { start: { latitude: 0, longitude: 0 }, end: corner },
+    { start: corner, end: { latitude: 0.001, longitude: 0.001 } },
+  ] };
+  equal(navigationBearing(turningRoute), 90);
+  const nearCorner = { segmentIndex: 0, fraction: 0.95 };
+  equal(navigationBearing(turningRoute, nearCorner, { speed_mps: 0, heading_deg: 270 }), 0);
+  equal(navigationBearing(turningRoute, nearCorner, { speed_mps: 1.2, heading_deg: -1 }), 0);
+  equal(navigationBearing(turningRoute, nearCorner, { speed_mps: 1.2, heading_deg: 65 }), 65);
+  equal(navigationBearing(turningRoute, { segmentIndex: 1, fraction: 1 }), 0);
+});
+
+test("navigation ignores small heading changes across north and accepts turns", () => {
+  equal(stableNavigationBearing(357, 3), 357);
+  equal(stableNavigationBearing(3, 357), 3);
+  equal(stableNavigationBearing(357, 15), 15);
+  equal(stableNavigationBearing(90, 0), 0);
 });
 
 test("unwalkable, missing-elevation and repeated-node paths are excluded", () => {
