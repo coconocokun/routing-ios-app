@@ -1,4 +1,4 @@
-import { distance, studyRouteParameters, validPoint, walkingCost, type Point, type Segment } from "./routes.ts";
+import { distance, studyRouteParameters, terrainSegment, validPoint, type Point, type Segment } from "./routes.ts";
 
 type Tags = Record<string, string | undefined>;
 type OsmPoint = { lat: number; lon: number };
@@ -183,12 +183,8 @@ export function connectEndpoints({ sampled, samples }: ReturnType<typeof pedestr
   const cuts = [start, end].filter(({ fraction }) => fraction > 0 && fraction < 1).sort((a, b) => a.fraction - b.fraction);
   const segments: Segment[] = [];
   const add = (a: RatedVertex, b: RatedVertex) => {
-    const horizontalMeters = distance(a.point, b.point);
-    const rise = b.height - a.height;
-    const grade = rise / horizontalMeters;
-    segments.push({ from: a.id, to: b.id, start: a.point, end: b.point, walkable: true, elevationQuality: "verified",
-      elevationStart: a.height, elevationEnd: b.height, horizontalMeters, meters: Math.hypot(horizontalMeters, rise),
-      grade, cost: walkingCost(grade) });
+    segments.push(terrainSegment({ from: a.id, to: b.id, start: a.point, end: b.point, walkable: true,
+      elevationQuality: "verified", elevationStart: a.height, elevationEnd: b.height }));
   };
   for (const link of rated) {
     const points = [link.start, ...cuts.filter((cut) => cut.link === link).map((cut) => cut.vertex), link.end];

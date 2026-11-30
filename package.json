@@ -7,7 +7,7 @@
     "start": "expo start --dev-client",
     "web": "expo start --web --localhost",
     "prebuild:ios": "node scripts/stage-watch.cjs && expo prebuild --platform ios",
-    "ios": "node scripts/stage-watch.cjs && expo run:ios",
+    "ios": "node scripts/run-ios.cjs",
     "typecheck": "tsc --noEmit",
     "test": "node tests/study.test.mjs"
   },

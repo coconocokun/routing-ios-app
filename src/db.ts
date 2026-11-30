@@ -3,6 +3,7 @@ import { openDatabaseAsync } from "expo-sqlite";
 import { Platform } from "react-native";
 import type { Event, GPS } from "./analysis.ts";
 import type { HrSample } from "./protocol.ts";
+import { defaultRouteOptions, type RouteOptions } from "./routeOptions.ts";
 import type { Route, RouteSet } from "./routes.ts";
 
 export type Status = "preparing" | "recording" | "paused" | "sync_pending" | "complete" | "incomplete" | "abandoned";
@@ -58,6 +59,9 @@ export function database() {
         payload_json TEXT NOT NULL, reconciled_at_ms INTEGER
       );
       CREATE TABLE IF NOT EXISTS deleted_trials (id TEXT PRIMARY KEY NOT NULL, watch_pending INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS route_options (
+        id INTEGER PRIMARY KEY CHECK (id = 1), energy_mode TEXT NOT NULL, max_detour_percent REAL NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS analysis_runs (
         analysis_id TEXT PRIMARY KEY NOT NULL, trial_id TEXT NOT NULL REFERENCES trials(id) ON DELETE CASCADE,
         computed_at_ms INTEGER NOT NULL, metadata_json TEXT NOT NULL
@@ -82,6 +86,39 @@ export const active = (db: DB) => db.getFirstAsync<Trial>(
   "SELECT * FROM trials WHERE status IN ('preparing','recording','paused')",
 );
 export const getTrial = (db: DB, id: string) => db.getFirstAsync<Trial>("SELECT * FROM trials WHERE id = ?", id);
+
+const routeOptionsStorageKey = "walking-study.route-options";
+
+export async function readRouteOptions(): Promise<RouteOptions> {
+  let saved: Partial<RouteOptions> | null;
+  if (Platform.OS === "web") {
+    const value = localStorage.getItem(routeOptionsStorageKey);
+    try { saved = value === null ? null : JSON.parse(value); }
+    catch { saved = null; }
+  } else {
+    const db = await database();
+    saved = await db.getFirstAsync<RouteOptions>(
+      "SELECT energy_mode AS energyMode, max_detour_percent AS maxDetourPercent FROM route_options WHERE id = 1");
+  }
+  const { maxDetourPercent } = saved ?? {};
+  return { energyMode: saved?.energyMode === "average" ? "average" : defaultRouteOptions.energyMode,
+    maxDetourPercent: typeof maxDetourPercent === "number" && Number.isFinite(maxDetourPercent) && maxDetourPercent >= 0
+      ? maxDetourPercent : defaultRouteOptions.maxDetourPercent };
+}
+
+export async function saveRouteOptions(options: RouteOptions) {
+  if (Platform.OS === "web") {
+    localStorage.setItem(routeOptionsStorageKey, JSON.stringify(options));
+    return;
+  }
+  const { energyMode, maxDetourPercent } = options;
+  const db = await database();
+  await write(db, async (tx) => {
+    await tx.runAsync(`INSERT INTO route_options VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET
+      energy_mode = excluded.energy_mode, max_detour_percent = excluded.max_detour_percent`, energyMode, maxDetourPercent);
+  });
+}
+
 export async function addEvent(db: DB, id: string, type: string, time: number,
   payload: unknown = {}, device = "phone", eventId = randomUUID()) {
   await db.runAsync("INSERT OR IGNORE INTO events VALUES (?,?,?,?,?,?)",

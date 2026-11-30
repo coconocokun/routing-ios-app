@@ -1,15 +1,16 @@
-import { router } from "expo-router";
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { createTrial } from "../src/db";
+import { createTrial, readRouteOptions } from "../src/db";
 import { saveDemo } from "../src/demo";
 import PlannerMap from "../src/plannerMap";
 import { endpointBadges, plannerRegion, type PlannerMapHandle, type PlannerMapProps } from "../src/plannerMapData";
 import { searchPlaces, type Place } from "../src/places";
 import { beginGps, currentLocation, requestLocation } from "../src/recording";
-import { demoRoutes, routeColors, type Point, type RouteSet } from "../src/routes";
-import { requestRoutes } from "../src/routing";
+import { defaultRouteOptions, type RouteOptions } from "../src/routeOptions";
+import { routeColors, type Point } from "../src/routes";
+import { demoRoutes, requestRoutes } from "../src/routing";
 import { Body, Button, Label, MapAttribution, Metric, Notice, message, palette, styles } from "../src/ui";
 import { command, watchAvailable } from "../src/watch";
 
@@ -17,7 +18,8 @@ const fieldNames = { start: "Start point", destination: "Destination" } as const
 const fields = ["start", "destination"] as const;
 type Field = typeof fields[number];
 type Endpoints = Partial<Record<Field, Place>>;
-type RouteResponse = { start: Place; destination: Place } & (Awaited<ReturnType<typeof requestRoutes>> | { error: string });
+type RouteResponse = { start: Place; destination: Place; options: RouteOptions } &
+  (Awaited<ReturnType<typeof requestRoutes>> | { error: string });
 
 export default function Plan() {
   const insets = useSafeAreaInsets();
@@ -37,7 +39,9 @@ export default function Plan() {
   const [search, setSearch] = useState<{ field: Field; query: string; places?: Place[]; error?: string }>();
   const [response, setResponse] = useState<RouteResponse>();
   const [attempt, setAttempt] = useState(0);
-  const [demo, setDemo] = useState<RouteSet>();
+  const [demoMode, setDemoMode] = useState(false);
+  const [routeOptions, setRouteOptions] = useState<RouteOptions>();
+  const [optionsProblem, setOptionsProblem] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [details, setDetails] = useState(false);
   const [title, setTitle] = useState("");
@@ -49,7 +53,9 @@ export default function Plan() {
   const [problem, setProblem] = useState("");
 
   const { start, destination } = endpoints;
-  const result = response && response.start === start && response.destination === destination ? response : undefined;
+  const result = response && response.start === start && response.destination === destination &&
+    response.options === routeOptions ? response : undefined;
+  const demo = useMemo(() => demoMode && routeOptions ? demoRoutes(routeOptions) : undefined, [demoMode, routeOptions]);
   const routes = demo ?? (result && "routes" in result ? result.routes : undefined);
   const route = routes?.choices.find((choice) => choice.id === selectedId) ?? routes?.choices[0];
   const routeError = result && "error" in result ? result.error : "";
@@ -62,6 +68,21 @@ export default function Plan() {
   const topInset = insets.top + 8;
   const bottomInset = insets.bottom + 12;
   const attributionBottom = viewport.width > 1050 ? insets.bottom : bottomInset + (editing ? 0 : sheetHeight);
+
+  useFocusEffect(useCallback(() => {
+    let mounted = true;
+    void readRouteOptions().then((options) => {
+      if (!mounted) return;
+      setRouteOptions((previous) => previous?.energyMode === options.energyMode &&
+        previous.maxDetourPercent === options.maxDetourPercent ? previous : options);
+      setOptionsProblem("");
+    }).catch(() => {
+      if (!mounted) return;
+      setRouteOptions((previous) => previous ?? defaultRouteOptions);
+      setOptionsProblem("Could not load saved route options.");
+    });
+    return () => { mounted = false; };
+  }, []));
 
   useEffect(() => {
     if (!editing || term.length < 2) return;
@@ -82,15 +103,15 @@ export default function Plan() {
   }, [editing, term]);
 
   useEffect(() => {
-    if (!start || !destination || demo) return;
+    if (!start || !destination || demoMode || !routeOptions) return;
     const controller = new AbortController();
-    void requestRoutes(start.point, destination.point, controller.signal).then((plan) => {
-      if (!controller.signal.aborted) setResponse({ start, destination, ...plan });
+    void requestRoutes(start.point, destination.point, controller.signal, routeOptions).then((plan) => {
+      if (!controller.signal.aborted) setResponse({ start, destination, options: routeOptions, ...plan });
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setResponse({ start, destination, error: message(error) });
+      if (!controller.signal.aborted) setResponse({ start, destination, options: routeOptions, error: message(error) });
     });
     return () => controller.abort();
-  }, [start, destination, demo, attempt]);
+  }, [start, destination, demoMode, routeOptions, attempt]);
 
   useEffect(() => {
     if (!routes || routes.demo || Platform.OS === "web") return;
@@ -120,8 +141,8 @@ export default function Plan() {
   };
 
   const changeEndpoint = (field: Field, place?: Place) => {
-    setEndpoints((previous) => ({ ...(demo ? {} : previous), [field]: place }));
-    setDemo(undefined);
+    setEndpoints((previous) => ({ ...(demoMode ? {} : previous), [field]: place }));
+    setDemoMode(false);
     setResponse(undefined);
     setSelectedId("");
     setDetails(false);
@@ -161,12 +182,13 @@ export default function Plan() {
   };
 
   const showDemo = () => {
-    const result = demoRoutes();
+    if (!routeOptions) return;
+    const result = demoRoutes(routeOptions);
     setEndpoints({ start: { point: result.origin, name: "Demo start" },
       destination: { point: result.destination, name: "Demo destination" } });
     setProblem("");
     setSelectedId("");
-    setDemo(result);
+    setDemoMode(true);
   };
 
   const prepare = async () => {
@@ -299,7 +321,8 @@ export default function Plan() {
                     <View style={[plan.routeMark, { backgroundColor: color }, selected && plan.selectedRouteMark]} />
                     <Text style={plan.routeName}>{choice.labels.join(" · ")}</Text>
                     <Text style={plan.routeStats}>{Math.ceil(choice.minutes)} min · {(choice.meters / 1000).toFixed(2)} km</Text>
-                    <Text style={plan.routeStats}>{Math.round(choice.total)} J/kg</Text>
+                    <Text style={plan.routeStats}>{routes.parameters.energyMode === "average"
+                      ? `${choice.mean.toFixed(2)} J/kg/m` : `${Math.round(choice.total)} J/kg`}</Text>
                   </Pressable>;
                 })}
               </View>
@@ -324,6 +347,10 @@ export default function Plan() {
                   <Metric label="total J/kg" value={route.total.toFixed(0)} />
                   <Metric label="max absolute grade" value={`${(100 * route.maxGrade).toFixed(1)}%`} />
                 </View>
+                {routes.parameters.energyMode === "average" &&
+                  <Body>The average-energy route can be up to {routes.parameters.maxDetourPercent}% longer than the shortest route.</Body>}
+                <Pressable accessibilityRole="button" disabled={Boolean(activity)} style={plan.link}
+                  onPress={() => router.push("/options")}><Text style={plan.action}>Route options</Text></Pressable>
                 {!routes.demo && <>
                   <TextInput accessibilityLabel="Participant code" style={styles.input} value={participant} editable={!activity}
                     placeholder="Participant code (optional)" placeholderTextColor={palette.quiet} onChangeText={setParticipant}
@@ -338,6 +365,7 @@ export default function Plan() {
               </>}
               {!routes.demo && <MapAttribution />}
             </ScrollView>
+            {optionsProblem ? <Notice>{optionsProblem}</Notice> : null}
             {problem ? <Notice>{problem}</Notice> : null}
             <TextInput accessibilityLabel="Trial label" style={[styles.input, plan.trialInput]} value={title} onChangeText={setTitle}
               placeholder="Trial label (optional)" placeholderTextColor={palette.quiet} maxLength={80} editable={!activity} />
@@ -353,13 +381,16 @@ export default function Plan() {
               <Label>{start ? "Set your destination" : "Set your start point"}</Label>
               <Text style={plan.hint}>Tap the map or search for a place.</Text>
             </>}
+            {optionsProblem ? <Notice>{optionsProblem}</Notice> : null}
             {problem ? <Notice>{problem}</Notice> : null}
             <View style={plan.actions}>
               {!start && <Pressable accessibilityRole="button" disabled={Boolean(activity)} style={plan.link}
                 onPress={() => void useCurrentLocation()}><Text style={plan.action}>Use current location</Text></Pressable>}
-              <Pressable accessibilityRole="button" disabled={Boolean(activity)} style={plan.link} onPress={showDemo}>
+              <Pressable accessibilityRole="button" disabled={Boolean(activity) || !routeOptions} style={plan.link} onPress={showDemo}>
                 <Text style={plan.action}>Explore demo routes</Text>
               </Pressable>
+              <Pressable accessibilityRole="button" disabled={Boolean(activity)} style={plan.link}
+                onPress={() => router.push("/options")}><Text style={plan.action}>Route options</Text></Pressable>
             </View>
             {!findingRoutes && !routeError && <Text style={plan.hint}>Route planning requests nearby paths from Overpass and regional elevation tiles.</Text>}
           </>}

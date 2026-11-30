@@ -46,6 +46,7 @@ export default function Home() {
       <Button title="Open current walk" onPress={() => router.push({ pathname: "/navigate", params: { id: trial.id } })} />
     </Card> : <Button title="Plan a new walk" onPress={() => router.push("/plan")} />}
     <Button title="Previous trials" onPress={() => router.push("/trials")} secondary />
+    <Button title="Options" onPress={() => router.push("/options")} secondary />
     <Card>
       <Label>Device readiness</Label>
       <Body>Location · {location}</Body>

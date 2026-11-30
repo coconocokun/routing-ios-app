@@ -1,3 +1,5 @@
+import type { RouteOptions } from "./routeOptions.ts";
+
 export type Point = { latitude: number; longitude: number };
 export type RouteLabel = "Shortest" | "Minimum energy" | "Grade constrained" | "Lowest J/kg/m" | "Balanced";
 export type Edge = {
@@ -33,7 +35,8 @@ export type RouteSet = {
   demVersion: string;
   algorithm: string;
   parameters: typeof walkingParameters & { maxDetour: number; minDistinctFraction?: number;
-    minDownhillGrade?: number; maxUphillGrade?: number; elevationIntervalMeters?: number };
+    minDownhillGrade?: number; maxUphillGrade?: number; elevationIntervalMeters?: number;
+    energyMode?: RouteOptions["energyMode"]; maxDetourPercent?: number };
   candidates: Route[];
   choices: Route[];
   warning?: string;
@@ -66,9 +69,18 @@ export function distance(a: Point, b: Point) {
   return 2 * radius * Math.asin(Math.sqrt(Math.min(1, h)));
 }
 
+export const walkingCostSlopeAtZero = 19.6;
+
 export function walkingCost(grade: number) {
   return 280.5 * grade ** 5 - 58.7 * grade ** 4 - 76.8 * grade ** 3 +
-    51.9 * grade ** 2 + 19.6 * grade + 2.5;
+    51.9 * grade ** 2 + walkingCostSlopeAtZero * grade + 2.5;
+}
+
+export function terrainSegment(edge: Edge): Segment {
+  const horizontalMeters = distance(edge.start, edge.end);
+  const rise = edge.elevationEnd - edge.elevationStart;
+  const grade = rise / horizontalMeters;
+  return { ...edge, horizontalMeters, meters: Math.hypot(horizontalMeters, rise), grade, cost: walkingCost(grade) };
 }
 
 export function summarizeRoute(id: string, segments: Segment[]): Route {
@@ -173,7 +185,7 @@ export function scoreRoutes(
     algorithm: "minetti-candidates-1.0.0", parameters: routeParameters, candidates, choices, demo };
 }
 
-export function demoRoutes() {
+export function demoRouteInput() {
   const origin = { latitude: 37.7696, longitude: -122.4881 };
   const destination = { latitude: 37.7696, longitude: -122.4791 };
   const path = (id: string, offset: number, elevations: number[]): Candidate => {
@@ -187,12 +199,11 @@ export function demoRoutes() {
       elevationEnd: elevations[i + 1], walkable: true, elevationQuality: "verified",
     })) };
   };
-  return scoreRoutes(origin, destination, {
-    graphVersion: "synthetic-grid-1", demVersion: "synthetic-elevation-1",
+  return { origin, destination, graphVersion: "synthetic-grid-1", demVersion: "synthetic-elevation-1",
     candidates: [
       path("direct", 0.0002, [30, 55, 75, 51, 35]),
       path("middle", -0.0012, [30, 40, 44, 42, 35]),
       path("low-grade", 0.00205, [30, 31, 32, 33, 35]),
     ],
-  }, true);
+  };
 }

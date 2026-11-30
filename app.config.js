@@ -12,6 +12,7 @@ module.exports = {
   plugins: [
     "expo-router",
     "@maplibre/maplibre-react-native",
+    "./scripts/with-sqlite-pod.cjs",
     ["expo-location", {
       "locationWhenInUsePermission": "Walking Study uses your position to choose a starting point and record the path you walk.",
       "locationAlwaysAndWhenInUsePermission": "Walking Study records your path during a walk you start, including when your iPhone is locked.",

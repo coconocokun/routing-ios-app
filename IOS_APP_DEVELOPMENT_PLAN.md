@@ -63,7 +63,7 @@ repo/
 
 ### Plan and compare
 - Set the start and destination by tapping the full-screen map or using the search fields. The start also supports current location. Load routes automatically after both endpoints are confirmed.
-- Render up to three distinct paths labeled `Shortest`, `Minimum energy`, and `Grade constrained`.
+- Render up to three distinct paths. The energy choice is labeled `Minimum energy` or `Lowest J/kg/m` according to the saved mode in Options, alongside `Shortest` and `Grade constrained`.
 - Compare distance and estimated time in the bottom sheet, with gain and loss, mean and total predicted cost, maximum grade and warnings available for the selected route.
 - Tap a route to highlight it. Use the modeled OpenStreetMap walking network. Verify local access and terrain on study corridors in the field before participant use.
 - If 2 methods produce the same geometry, mark that they coincide; show fewer than 3 truly different choices rather than inventing a route.
@@ -106,7 +106,7 @@ repo/
    total_cost_J(P) = mass_cost(P) * mass_kg                  [J] (optional)
    ```
 
-5. Use Dijkstra's algorithm for shortest distance and minimum total energy. To find the constrained route, remove edges with grades outside −8% to +8% and search using both distance and total energy, with a distance cap of 1.30 times the shortest route. At each junction, retain competing arrivals when one is shorter and the other uses less energy. If the constrained search has no feasible route or reaches its processing limit, show a message alongside the available routes.
+5. Use Dijkstra's algorithm for shortest distance and minimum total energy. For the average-energy option, search paths without repeated nodes for the lowest `avg_cost(P)` subject to an adjustable distance cap, which defaults to 1.30 times the shortest route. If the search reaches its processing limit, show a message and the best feasible route found. To find the grade-constrained route, remove edges with grades outside −8% to +8% and search using both distance and total energy, with a distance cap of 1.30 times the shortest route. At each junction, retain competing arrivals when one is shorter and the other uses less energy. Show a message if the grade-constrained search has no feasible route or reaches its processing limit.
 6. Merge labels when the searches produce the same path. Save route geometry, interpolated elevation, metrics, algorithm version and provider metadata, including the OSM base timestamp when available. Freeze these saved routes throughout a study comparison.
 
 **Critical research caution:** A route can have lower J/kg/m **yet higher total J/kg** because it is longer. Compare both outcomes; the experiment should not assume reduced mean cost implies reduced average HR.

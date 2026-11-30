@@ -8,9 +8,10 @@ import { analyze, walkDuration } from "../src/analysis.ts";
 import { navigationBearing, stableNavigationBearing } from "../src/navigationMapData.ts";
 import { searchPlaces } from "../src/places.ts";
 import { canonicalSamples, manifestMatches, readBatch, readEnvelope, readManifest } from "../src/protocol.ts";
-import { demoRoutes, distance, scoreRoutes, walkingCost } from "../src/routes.ts";
+import { defaultRouteOptions, parseDetourPercent } from "../src/routeOptions.ts";
+import { demoRouteInput, distance, scoreRoutes, walkingCost } from "../src/routes.ts";
 import { findStudyRoutes } from "../src/routeSearch.ts";
-import { requestRoutes } from "../src/routing.ts";
+import { demoRoutes, requestRoutes } from "../src/routing.ts";
 import { traceLines } from "../src/trialMapData.ts";
 
 const epoch = 1795417200000;
@@ -53,8 +54,9 @@ test("Minetti model uses signed slope", () => {
   ok(Math.abs(walkingCost(-0.05) - 1.65889546875) < 1e-9);
 });
 
-test("demo has three deterministic choices with a mean versus total trade-off", () => {
-  const routes = demoRoutes();
+test("candidate scoring preserves deterministic choices and the mean versus total trade-off", () => {
+  const input = demoRouteInput();
+  const routes = scoreRoutes(input.origin, input.destination, input, true);
   deepEqual(routes.choices.map((r) => r.labels), [["Shortest"], ["Lowest J/kg/m"], ["Balanced"]]);
   ok(routes.choices[1].mean < routes.choices[2].mean);
   ok(routes.choices[1].total > routes.choices[2].total);
@@ -62,6 +64,26 @@ test("demo has three deterministic choices with a mean versus total trade-off", 
   const candidates = routes.candidates.map((r) => ({ id: r.id, edges: r.segments })).reverse();
   const reversed = scoreRoutes(routes.origin, routes.destination, { ...routes, candidates }, true);
   deepEqual(reversed.choices.map((r) => r.id), routes.choices.map((r) => r.id));
+});
+
+test("the demo switches energy objectives and applies the saved detour limit", () => {
+  const total = demoRoutes();
+  const average = demoRoutes({ ...defaultRouteOptions, energyMode: "average" });
+  const capped = demoRoutes({ energyMode: "average", maxDetourPercent: 10 });
+  const totalWinner = total.choices.find(({ labels }) => labels.includes("Minimum energy"));
+  const averageWinner = average.choices.find(({ labels }) => labels.includes("Lowest J/kg/m"));
+  equal(average.parameters.maxDetourPercent, 30);
+  equal(capped.parameters.maxDetourPercent, 10);
+  ok(averageWinner.mean < totalWinner.mean);
+  ok(averageWinner.total > totalWinner.total);
+  ok(averageWinner.meters <= average.choices[0].meters * 1.3);
+  equal(capped.choices.find(({ labels }) => labels.includes("Lowest J/kg/m")).meters, totalWinner.meters);
+});
+
+test("detour input accepts zero and fractional percentages and rejects invalid values", () => {
+  equal(parseDetourPercent("0"), 0);
+  equal(parseDetourPercent(" 12,5 "), 12.5);
+  for (const input of ["", "-1", "30%", "Infinity", "1e999"]) equal(parseDetourPercent(input), undefined);
 });
 
 test("navigation points along the upcoming leg until walking course is available", () => {
@@ -86,8 +108,8 @@ test("navigation ignores small heading changes across north and accepts turns", 
 });
 
 test("unwalkable, missing-elevation and repeated-node paths are excluded", () => {
-  const routes = demoRoutes();
-  const edges = routes.candidates[0].segments;
+  const input = demoRouteInput();
+  const edges = input.candidates[0].edges;
   const candidates = [
     { id: "unsafe", edges: edges.map((e, i) => i ? e : { ...e, walkable: false }) },
     { id: "missing", edges: edges.map((e, i) => i ? e : { ...e, elevationQuality: "missing" }) },
@@ -95,7 +117,7 @@ test("unwalkable, missing-elevation and repeated-node paths are excluded", () =>
       start: edges[0].end, end: edges[0].start, elevationStart: edges[0].elevationEnd, elevationEnd: edges[0].elevationStart },
     ...edges] },
   ];
-  throws(() => scoreRoutes(routes.origin, routes.destination, { ...routes, candidates }), /No candidate/);
+  throws(() => scoreRoutes(input.origin, input.destination, { ...input, candidates }), /No candidate/);
 });
 
 const planStart = { latitude: 0.002, longitude: 0.002 };
@@ -173,6 +195,10 @@ test("the planner builds an OSM graph and finds a lower-energy route around a hi
     equal(segment.meters, Math.hypot(segment.horizontalMeters, segment.elevationEnd - segment.elevationStart));
   }
   equal(shortest.total, shortest.segments.reduce((sum, edge) => sum + edge.meters * walkingCost(edge.grade), 0));
+  const { routes: capped } = await requestRoutes(planStart, planEnd, undefined, { energyMode: "average", maxDetourPercent: 0 });
+  equal(capped.parameters.energyMode, "average");
+  deepEqual(capped.choices[0].labels, ["Shortest", "Lowest J/kg/m"]);
+  deepEqual(capped.choices[1].labels, ["Grade constrained"]);
 });
 
 test("web routing tries both Overpass backups after a timeout and a server error", async (t) => {
@@ -285,6 +311,35 @@ test("constrained search keeps competing energy and distance labels at a junctio
   deepEqual(choices[2].segments.map(({ to }) => to), ["junction", "south", "end"]);
   ok(choices[2].total < choices[0].total);
   ok(choices[2].total > choices[1].total);
+});
+
+const searchEdge = (from, to, meters, cost) => ({ from, to, meters, cost, grade: 0,
+  start: planStart, end: planEnd, elevationStart: 0, elevationEnd: 0 });
+
+test("average-energy search uses distance-weighted cost and includes the exact detour boundary", () => {
+  const graph = [searchEdge("start", "end", 100, 3),
+    searchEdge("start", "total", 50, 2.4), searchEdge("total", "end", 55, 2.4),
+    searchEdge("start", "average", 60, 2.2), searchEdge("average", "end", 70, 2.2),
+    searchEdge("start", "uneven", 10, 0.5), searchEdge("uneven", "end", 115, 2.5),
+    searchEdge("start", "farther", 70, 2), searchEdge("farther", "end", 70, 2)];
+  const average = (maxDetourPercent) => findStudyRoutes(graph, "start", "end", { energyMode: "average", maxDetourPercent })
+    .choices.find(({ labels }) => labels.includes("Lowest J/kg/m"));
+  equal(average(29.9).segments[0].to, "uneven");
+  equal(average(30).segments[0].to, "average");
+  equal(average(30).meters, 130);
+  equal(average(40).segments[0].to, "farther");
+  const total = findStudyRoutes(graph, "start", "end", { energyMode: "total", maxDetourPercent: 0 });
+  equal(total.choices.find(({ labels }) => labels.includes("Minimum energy")).meters, 105);
+});
+
+test("average-energy search excludes low-cost loops that would lower the average", () => {
+  const graph = [searchEdge("start", "junction", 50, 3), searchEdge("junction", "end", 50, 3),
+    searchEdge("junction", "side", 5, 0.5), searchEdge("side", "junction", 5, 0.5),
+    searchEdge("start", "alternate", 55, 2.9), searchEdge("alternate", "end", 55, 2.9)];
+  const { choices, warning } = findStudyRoutes(graph, "start", "end", { energyMode: "average", maxDetourPercent: 30 });
+  equal(warning, undefined);
+  const average = choices.find(({ labels }) => labels.includes("Lowest J/kg/m"));
+  deepEqual(average.segments.map(({ to }) => to), ["alternate", "end"]);
 });
 
 test("canonical checksum is stable under out-of-order delivery and changes when BPM changes", () => {

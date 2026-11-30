@@ -1,7 +1,8 @@
 import { demVersion, loadElevation } from "./elevation.ts";
 import { connectEndpoints, highwayFilter, pedestrianGraph, routeBounds, type OsmElement } from "./pedestrianGraph.ts";
+import { defaultRouteOptions, type RouteOptions } from "./routeOptions.ts";
 import { findStudyRoutes } from "./routeSearch.ts";
-import { distance, studyRouteParameters, type Point, type RouteSet } from "./routes.ts";
+import { demoRouteInput, distance, studyRouteParameters, terrainSegment, type Point, type RouteSet, type Segment } from "./routes.ts";
 
 const publicOverpassUrls = [
   "https://overpass-api.de/api/interpreter",
@@ -84,16 +85,29 @@ async function requestNetwork(bbox: string, signal?: AbortSignal) {
   throw new Error(`Could not load walking map data. ${failures.join(" ")} Try again.`);
 }
 
-export async function requestRoutes(origin: Point, destination: Point, signal?: AbortSignal) {
+function buildRouteSet(origin: Point, destination: Point, graphVersion: string, elevationVersion: string,
+  graph: { segments: Segment[]; from: string; to: string }, options: RouteOptions, demo: boolean): RouteSet {
+  return { origin, destination, graphVersion, demVersion: elevationVersion, algorithm: "osm-minetti-1.1.0",
+    parameters: { ...studyRouteParameters, ...options }, demo,
+    ...findStudyRoutes(graph.segments, graph.from, graph.to, options) };
+}
+
+export function demoRoutes(options = defaultRouteOptions) {
+  const { origin, destination, graphVersion, demVersion, candidates } = demoRouteInput();
+  const segments = candidates.flatMap(({ edges }) => edges.map(terrainSegment));
+  return buildRouteSet(origin, destination, graphVersion, demVersion,
+    { segments, from: "origin", to: "destination" }, options, true);
+}
+
+export async function requestRoutes(origin: Point, destination: Point, signal?: AbortSignal, options = defaultRouteOptions) {
   const bounds = routeBounds(origin, destination);
   const { elements, graphVersion } = await requestNetwork(bounds.query, signal);
   const graph = pedestrianGraph(elements, bounds);
   if (!graph.sampled.length) throw new Error("No walkable OpenStreetMap paths were found near these points.");
   const elevation = await withRequestTimeout(signal, 15_000, "Elevation tiles timed out. Try again.",
     (attemptSignal) => loadElevation(graph.samples.values(), attemptSignal));
-  const { segments, from, to } = connectEndpoints(graph, elevation, origin, destination);
-  const routes: RouteSet = { origin, destination, graphVersion, demVersion, algorithm: "osm-minetti-1.0.0",
-    parameters: studyRouteParameters, demo: false, ...findStudyRoutes(segments, from, to) };
+  const connected = connectEndpoints(graph, elevation, origin, destination);
+  const routes = buildRouteSet(origin, destination, graphVersion, demVersion, connected, options, false);
   const mapPaths = graph.mapPaths.filter(({ points }) => points.some((point) =>
     distance(origin, point) <= 200 || distance(destination, point) <= 200));
   return { routes, mapPaths };
