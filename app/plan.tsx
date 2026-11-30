@@ -4,7 +4,8 @@ import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable,
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { createTrial } from "../src/db";
 import { saveDemo } from "../src/demo";
-import MapView, { Marker, Polyline, type MapHandle, type MapPressEvent } from "../src/map";
+import PlannerMap from "../src/plannerMap";
+import { endpointBadges, plannerRegion, type PlannerMapHandle, type PlannerMapProps } from "../src/plannerMapData";
 import { searchPlaces, type Place } from "../src/places";
 import { beginGps, currentLocation, requestLocation } from "../src/recording";
 import { demoRoutes, routeColors, type Point, type RouteSet } from "../src/routes";
@@ -12,24 +13,23 @@ import { requestRoutes } from "../src/routing";
 import { Body, Button, Label, MapAttribution, Metric, Notice, message, palette, styles } from "../src/ui";
 import { command, watchAvailable } from "../src/watch";
 
-const initialRegion = { latitude: 37.772, longitude: -122.482, latitudeDelta: 0.023, longitudeDelta: 0.023 };
 const fieldNames = { start: "Start point", destination: "Destination" } as const;
 const fields = ["start", "destination"] as const;
-const destinationColor = "#ad4635";
 type Field = typeof fields[number];
 type Endpoints = Partial<Record<Field, Place>>;
 type RouteResponse = { start: Place; destination: Place } & (Awaited<ReturnType<typeof requestRoutes>> | { error: string });
 
 export default function Plan() {
   const insets = useSafeAreaInsets();
-  const map = useRef<MapHandle>(null);
+  const map = useRef<PlannerMapHandle>(null);
   const startInput = useRef<ComponentRef<typeof TextInput>>(null);
   const destinationInput = useRef<ComponentRef<typeof TextInput>>(null);
-  const mapCenter = useRef<Point>(initialRegion);
+  const mapCenter = useRef<Point>(plannerRegion);
   const rememberCenter = useCallback((point: Point) => { mapCenter.current = point; }, []);
   const [mapReady, setMapReady] = useState(false);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [headerHeight, setHeaderHeight] = useState(0);
+  const [searchHeight, setSearchHeight] = useState(0);
   const [sheetHeight, setSheetHeight] = useState(0);
   const [endpoints, setEndpoints] = useState<Endpoints>({});
   const [editing, setEditing] = useState<Field | null>(null);
@@ -58,10 +58,10 @@ export default function Plan() {
   const target = editing ?? (!start ? "start" : !destination ? "destination" : null);
   const term = query.trim();
   const matches = search?.query === term && search.field === editing ? search : undefined;
+  const foundPlaces = matches?.places;
   const topInset = insets.top + 8;
   const bottomInset = insets.bottom + 12;
   const attributionBottom = viewport.width > 1050 ? insets.bottom : bottomInset + (editing ? 0 : sheetHeight);
-  const legalInsets = { top: 0, left: 0, right: 0, bottom: attributionBottom };
 
   useEffect(() => {
     if (!editing || term.length < 2) return;
@@ -102,12 +102,12 @@ export default function Plan() {
 
   useEffect(() => {
     if (!routes || !mapReady || !viewport.height || !headerHeight || !sheetHeight || editing) return;
-    const top = topInset + headerHeight + 22;
+    const top = Math.min(topInset + headerHeight + 22, Math.max(0, viewport.height - 48));
     const bottom = Math.min(bottomInset + sheetHeight + 22, viewport.height - top - 48);
     // Defer until the sheet has reported its layout, so the route fits in the exposed map.
     const frame = requestAnimationFrame(() => {
-      map.current?.fitToCoordinates(routes.choices.flatMap((choice) => choice.geometry),
-        { edgePadding: { top, bottom: Math.max(0, bottom), left: 30, right: 30 }, animated: true });
+      map.current?.fit(routes.choices.flatMap((choice) => choice.geometry),
+        { top, bottom: Math.max(0, bottom), left: 30, right: 30 });
     });
     return () => cancelAnimationFrame(frame);
   }, [routes, mapReady, viewport, topInset, bottomInset, headerHeight, sheetHeight, editing]);
@@ -133,14 +133,19 @@ export default function Plan() {
     closeSearch();
     if (recenter) {
       mapCenter.current = place.point;
-      map.current?.animateToRegion({ ...place.point, latitudeDelta: 0.008, longitudeDelta: 0.008 });
+      map.current?.focus(place.point);
     }
   };
 
-  const tap = ({ nativeEvent }: MapPressEvent) => {
+  const tap = (point: Point) => {
     if (activity || !target) return;
-    const point = nativeEvent.coordinate;
     pickPlace(target, { point, name: `Pin · ${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)}` }, false);
+  };
+
+  const showSearchResults = (places: Place[]) => {
+    Keyboard.dismiss();
+    const top = Math.min(topInset + headerHeight + searchHeight + 16, Math.max(0, viewport.height - bottomInset - 48));
+    map.current?.fit(places.map(({ point }) => point), { top, bottom: bottomInset + 8, left: 30, right: 30 });
   };
 
   const useCurrentLocation = async () => {
@@ -189,22 +194,21 @@ export default function Plan() {
     finally { setActivity(undefined); }
   };
 
+  const pins: PlannerMapProps["pins"] = [];
+  for (const field of fields) {
+    const place = endpoints[field];
+    if (place) pins.push({ id: field, point: place.point, title: `${fieldNames[field]} · ${place.name}`, ...endpointBadges[field] });
+  }
+  if (editing) foundPlaces?.forEach((place, index) => {
+    pins.push({ id: `result-${index}`, point: place.point, title: place.name, text: String(index + 1), color: palette.ink,
+      onPress: () => pickPlace(editing, place, true) });
+  });
+
   return <View style={plan.screen} onLayout={({ nativeEvent: { layout: { width, height } } }) => setViewport({ width, height })}>
     <View style={StyleSheet.absoluteFill}>
-      <MapView ref={map} style={StyleSheet.absoluteFill} initialRegion={initialRegion} onPress={tap}
-        onMapReady={() => setMapReady(true)} onRegionChangeComplete={rememberCenter}
-        legalLabelInsets={legalInsets} appleLogoInsets={legalInsets} zoomControlEnabled={false}>
-        {mapPaths?.map(({ id, points }) => <Polyline key={`osm-${id}`} coordinates={points}
-          strokeColor="#626b69" strokeWidth={2} lineDashPattern={[4, 4]} />)}
-        {routes?.choices.filter((choice) => choice !== route).map((choice) => <Polyline key={choice.id}
-          coordinates={choice.geometry} strokeColor="#778b9d" strokeWidth={4} tappable={!editing && !activity}
-          onPress={() => setSelectedId(choice.id)} />)}
-        {route && <Polyline key={`outline-${route.id}`} coordinates={route.geometry} strokeColor="#fff" strokeWidth={10} zIndex={1} />}
-        {route && <Polyline key={`selected-${route.id}`} coordinates={route.geometry}
-          strokeColor={routeColors[route.labels[0]]} strokeWidth={6} zIndex={2} />}
-        {start && <Marker coordinate={start.point} title="Start point" pinColor={palette.green} />}
-        {destination && <Marker coordinate={destination.point} title="Destination" pinColor={destinationColor} />}
-      </MapView>
+      <PlannerMap ref={map} pins={pins} choices={routes?.choices} paths={mapPaths} selectedId={route?.id}
+        attributionBottom={attributionBottom} onReady={() => setMapReady(true)} onMove={rememberCenter}
+        onPickPoint={tap} onPickRoute={!editing && !activity ? setSelectedId : undefined} />
     </View>
 
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -226,7 +230,9 @@ export default function Plan() {
                 const value = focused ? query : place?.name ?? "";
                 const input = field === "start" ? startInput : destinationInput;
                 return <View key={field} style={[plan.field, field === "destination" && plan.fieldDivider, target === field && plan.activeField]}>
-                  <View style={[plan.dot, field === "destination" && plan.destinationDot]} />
+                  <View style={[plan.badge, { backgroundColor: endpointBadges[field].color }]}>
+                    <Text style={plan.badgeText}>{endpointBadges[field].text}</Text>
+                  </View>
                   <View style={plan.fieldText}>
                     <Text style={plan.fieldLabel}>{fieldNames[field]}</Text>
                     <TextInput ref={input} accessibilityLabel={fieldNames[field]} placeholder="Search for a place"
@@ -248,21 +254,29 @@ export default function Plan() {
           </View>
 
           {editing && <ScrollView style={[plan.surface, plan.searchResults]} contentContainerStyle={plan.searchContent}
+            onLayout={(event) => setSearchHeight(event.nativeEvent.layout.height)}
             keyboardShouldPersistTaps="handled" accessibilityLabel={`${fieldNames[editing]} search results`}>
             {editing === "start" && <Pressable accessibilityRole="button" onPress={() => void useCurrentLocation()}
               style={({ pressed }) => [plan.result, pressed && plan.pressed]}>
               <Text style={plan.action}>Use current location</Text>
             </Pressable>}
-            <Text style={plan.hint}>Or tap the map to set the {editing === "start" ? "start point" : "destination"}.</Text>
-            {term.length >= 2 && (matches?.error ? <Notice>{matches.error}</Notice> : matches?.places ?
-              matches.places.length ? matches.places.map((place, index) => <Pressable key={`${place.name}-${index}`}
+            <View style={plan.sheetHeading}>
+              <Text style={[plan.hint, plan.searchHint]}>Tap the map to set the {editing === "start" ? "start point" : "destination"}.</Text>
+              {foundPlaces?.length ? <Pressable accessibilityRole="button" onPress={() => showSearchResults(foundPlaces)}
+                style={plan.link}><Text style={plan.action}>Show on map</Text></Pressable> : null}
+            </View>
+            {term.length >= 2 && (matches?.error ? <Notice>{matches.error}</Notice> : foundPlaces ?
+              foundPlaces.length ? foundPlaces.map((place, index) => <Pressable key={`${place.name}-${index}`}
                 accessibilityRole="button" onPress={() => pickPlace(editing, place, true)}
-                style={({ pressed }) => [plan.result, pressed && plan.pressed]}>
-                <Text style={plan.resultName}>{place.name}</Text>
-                {place.detail ? <Text style={plan.hint}>{place.detail}</Text> : null}
+                style={({ pressed }) => [plan.result, plan.placeResult, pressed && plan.pressed]}>
+                <View style={[plan.badge, plan.resultBadge]}><Text style={plan.badgeText}>{index + 1}</Text></View>
+                <View style={plan.resultText}>
+                  <Text style={plan.resultName}>{place.name}</Text>
+                  {place.detail ? <Text style={plan.hint}>{place.detail}</Text> : null}
+                </View>
               </Pressable>) : <Text style={plan.hint} accessibilityLiveRegion="polite">No places found. Try a city or street name.</Text> :
               <View style={plan.progress}><ActivityIndicator color={palette.green} /><Text style={plan.hint}>Searching places…</Text></View>)}
-            {matches?.places?.length ? <MapAttribution /> : null}
+            {foundPlaces?.length ? <MapAttribution /> : null}
           </ScrollView>}
         </View>
 
@@ -282,7 +296,7 @@ export default function Plan() {
                   return <Pressable key={choice.id} accessibilityRole="radio" aria-checked={selected}
                     disabled={Boolean(activity)} onPress={() => setSelectedId(choice.id)}
                     style={({ pressed }) => [plan.routeChoice, selected && { borderColor: color, backgroundColor: "#edf2ef" }, pressed && plan.pressed]}>
-                    <View style={[plan.routeMark, { backgroundColor: selected ? color : "#778b9d" }]} />
+                    <View style={[plan.routeMark, { backgroundColor: color }, selected && plan.selectedRouteMark]} />
                     <Text style={plan.routeName}>{choice.labels.join(" · ")}</Text>
                     <Text style={plan.routeStats}>{Math.ceil(choice.minutes)} min · {(choice.meters / 1000).toFixed(2)} km</Text>
                     <Text style={plan.routeStats}>{Math.round(choice.total)} J/kg</Text>
@@ -368,8 +382,8 @@ const plan = StyleSheet.create({
   field: { flexDirection: "row", alignItems: "center", minHeight: 54, paddingLeft: 12, gap: 10 },
   fieldDivider: { borderTopWidth: 1, borderColor: palette.line },
   activeField: { backgroundColor: "#edf5ed" },
-  dot: { width: 12, height: 12, borderRadius: 6, borderWidth: 3, borderColor: palette.green },
-  destinationDot: { borderColor: destinationColor, backgroundColor: destinationColor },
+  badge: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
+  badgeText: { color: "#fff", fontSize: 11, fontWeight: "800" },
   fieldText: { flex: 1, minWidth: 0, paddingVertical: 5, paddingRight: 4 },
   fieldLabel: { fontSize: 11, fontWeight: "700", color: palette.green },
   searchInput: { fontSize: 16, color: palette.ink, minHeight: 28, padding: 0 },
@@ -377,7 +391,11 @@ const plan = StyleSheet.create({
   clearGlyph: { fontSize: 22, color: palette.quiet },
   searchResults: { marginLeft: 54, flexGrow: 0, flexShrink: 1, maxHeight: 264 },
   searchContent: { paddingHorizontal: 12, paddingVertical: 6, gap: 8 },
+  searchHint: { flex: 1 },
   result: { minHeight: 44, justifyContent: "center", paddingVertical: 6, gap: 3, borderBottomWidth: 1, borderColor: palette.line },
+  placeResult: { flexDirection: "row", alignItems: "center", gap: 10 },
+  resultBadge: { backgroundColor: palette.ink },
+  resultText: { flex: 1, minWidth: 0, gap: 3 },
   resultName: { fontSize: 15, color: palette.ink, fontWeight: "600" },
   hint: { color: palette.quiet, fontSize: 13, lineHeight: 17 },
   progress: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -386,6 +404,7 @@ const plan = StyleSheet.create({
   routeList: { flexDirection: "row", gap: 6 },
   routeChoice: { flex: 1, padding: 8, borderRadius: 10, borderWidth: 1, borderColor: palette.line, gap: 4 },
   routeMark: { width: 18, height: 3, borderRadius: 2 },
+  selectedRouteMark: { width: 26 },
   routeName: { color: palette.ink, fontSize: 13, fontWeight: "700" },
   routeStats: { color: palette.quiet, fontSize: 12 },
   routeContent: { maxHeight: 208, flexGrow: 0, flexShrink: 1 },

@@ -135,7 +135,7 @@ export function analyze(gps: GPS[], hr: HrSample[], events: Event[], route: Rout
     const mid = (start.observed_at_ms + end.observed_at_ms) / 2;
     while (spatial[index + 1] && Math.abs(spatial[index + 1].time - mid) <= Math.abs(spatial[index].time - mid)) index++;
     const nearest = spatial[index];
-    return [{ start: start.point, end: end.point,
+    return [{ start: start.point, end: end.point, midpointMs: mid,
       bpm: nearest && Math.max(Math.abs(nearest.time - start.observed_at_ms),
         Math.abs(nearest.time - end.observed_at_ms)) <= policy.heatMs ? nearest.bpm : null }];
   });

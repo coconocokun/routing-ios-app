@@ -39,6 +39,10 @@ The planner sends a bounding box derived from the endpoints to the provider conf
 
 Expo includes `EXPO_PUBLIC_OVERPASS_URL` in the client bundle. For distribution, keep personal API keys on a server and configure its Overpass-compatible proxy URL here.
 
+The planner uses the [OpenFreeMap Liberty basemap](https://openfreemap.org/quick_start/) on iPhone and web. Choose **Show on map** to fit numbered place results, then select a pin or its matching list entry. The start and destination use A and B pins, and routes match their card colors. Set `EXPO_PUBLIC_PLANNER_MAP_STYLE_URL` in `.env.local` to use a different MapLibre style.
+
+The iPhone Replay and HR map tabs use MapLibre Native with the [OpenFreeMap Positron basemap](https://openfreemap.org/quick_start/). Set `EXPO_PUBLIC_TRIAL_MAP_STYLE_URL` in `.env.local` to use a different MapLibre style. Basemap requests include tile coordinates for the visible area. Trial overlays are rendered from local data. If the basemap fails to load, the route and trace use a plain background. Tap a colored trace segment to inspect its heart-rate reading and jump to that time in replay.
+
 ## Data handling
 
 Trials and measurements are stored in SQLite on the iPhone or in the browser. The paired Watch uses a durable outbox and a verified final manifest. The phone processes its native inbox when the app is active. Grade estimates use the selected DEM-backed corridor where the observed trace matches it. Deviations without a reliable match display missing grade.

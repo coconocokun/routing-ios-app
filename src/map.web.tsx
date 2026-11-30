@@ -1,13 +1,13 @@
 import "leaflet/dist/leaflet.css";
-import * as L from "leaflet";
+import L from "leaflet";
 import { createContext, forwardRef, useContext, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type MapView from "react-native-maps";
 import type { MapPressEvent, MapViewProps, MapMarkerProps, MapPolylineProps, Region } from "react-native-maps";
 import type { Point } from "./routes";
 
-type MapHandle = Pick<MapView, "animateToRegion" | "fitToCoordinates">;
+export type MapHandle = Pick<MapView, "animateToRegion" | "fitToCoordinates">;
 type Props = Pick<MapViewProps, "children" | "initialRegion" | "region" | "onMapReady" | "onPress" | "style" |
-  "onRegionChangeComplete" | "zoomControlEnabled" | "legalLabelInsets">;
+  "onRegionChangeComplete" | "zoomControlEnabled" | "legalLabelInsets"> & { vectorStyleUrl?: string };
 const MapContext = createContext<L.Map | null>(null);
 const toLatLng = ({ latitude, longitude }: Point): L.LatLngTuple => [latitude, longitude];
 
@@ -17,7 +17,7 @@ function bounds({ latitude, longitude, latitudeDelta, longitudeDelta }: Region):
 }
 
 export default forwardRef<MapHandle, Props>(function BrowserMap({ children, initialRegion, region, onMapReady, onPress,
-  onRegionChangeComplete, zoomControlEnabled, legalLabelInsets }, ref) {
+  onRegionChangeComplete, zoomControlEnabled, legalLabelInsets, vectorStyleUrl }, ref) {
   const element = useRef<HTMLDivElement>(null);
   const initial = useRef(initialRegion);
   const zoomControl = useRef(zoomControlEnabled);
@@ -27,16 +27,39 @@ export default forwardRef<MapHandle, Props>(function BrowserMap({ children, init
 
   useEffect(() => {
     if (!element.current) return;
+    let active = true;
     const view = L.map(element.current, { maxZoom: 19, zoomAnimation: false, zoomControl: zoomControl.current });
     if (initial.current) view.fitBounds(bounds(initial.current), { animate: false });
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    const addRaster = () => L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
     }).addTo(view);
+    if (vectorStyleUrl) {
+      void import("@maplibre/maplibre-gl-leaflet").then(() => {
+        if (!active) return;
+        const vector = L.maplibreGL({ style: vectorStyleUrl });
+        try {
+          vector.addTo(view);
+        } catch (error) {
+          // Leaflet can register the layer before MapLibre finishes creating its WebGL context.
+          if (!vector.getMaplibreMap()) vector.onRemove = () => { vector.getContainer()?.remove(); return vector; };
+          vector.remove();
+          throw error;
+        }
+        const renderer = vector.getMaplibreMap();
+        let styleLoaded = false;
+        renderer.once("style.load", () => { styleLoaded = true; });
+        renderer.on("error", () => queueMicrotask(() => {
+          if (!active || styleLoaded || !view.hasLayer(vector)) return;
+          vector.remove();
+          addRaster();
+        }));
+      }).catch(() => { if (active) addRaster(); });
+    } else addRaster();
     const resize = new ResizeObserver(() => view.invalidateSize({ pan: false }));
     resize.observe(element.current);
     setMap(view);
-    return () => { resize.disconnect(); view.stop(); view.remove(); };
-  }, []);
+    return () => { active = false; resize.disconnect(); view.stop(); view.remove(); };
+  }, [vectorStyleUrl]);
 
   const attributionInset = legalLabelInsets?.bottom;
   useEffect(() => {
@@ -97,26 +120,42 @@ export default forwardRef<MapHandle, Props>(function BrowserMap({ children, init
   </MapContext.Provider>;
 });
 
-export function Marker({ coordinate, pinColor, title }: Pick<MapMarkerProps, "coordinate" | "pinColor" | "title">) {
+export function Marker({ coordinate, pinColor, title, badge, onPress }: Pick<MapMarkerProps, "coordinate" | "pinColor" | "title"> & {
+  badge?: string; onPress?: () => void;
+}) {
   const map = useContext(MapContext);
   const { latitude, longitude } = coordinate;
+  const press = useRef(onPress);
+  press.current = onPress;
+  const clickable = Boolean(onPress);
   useEffect(() => {
     if (!map) return;
-    const marker = L.circleMarker([latitude, longitude], {
-      pane: "markerPane", radius: 6, color: "white", weight: 2, fillColor: pinColor ?? "#b65035", fillOpacity: 1,
-    }).addTo(map);
+    const fillColor = pinColor ?? "#b65035";
+    let marker: L.Marker | L.CircleMarker;
+    if (badge) {
+      const label = document.createElement("span");
+      label.textContent = badge;
+      Object.assign(label.style, { display: "grid", placeItems: "center", width: "30px", height: "30px", boxSizing: "border-box",
+        border: "2px solid white", borderRadius: "50%", background: fillColor, color: "white", fontSize: "13px", fontWeight: "800" });
+      marker = L.marker([latitude, longitude], { title, interactive: clickable, keyboard: clickable,
+        icon: L.divIcon({ html: label, className: "", iconSize: [30, 30], iconAnchor: [15, 15] }) });
+    } else marker = L.circleMarker([latitude, longitude], {
+      pane: "markerPane", radius: 6, color: "white", weight: 2, fillColor, fillOpacity: 1,
+    });
+    marker.addTo(map);
+    if (clickable) marker.on("click", () => press.current?.());
     if (title) {
       const label = document.createElement("span");
       label.textContent = title;
       marker.bindTooltip(label);
     }
     return () => { marker.remove(); };
-  }, [map, latitude, longitude, pinColor, title]);
+  }, [map, latitude, longitude, pinColor, title, badge, clickable]);
   return null;
 }
 
-export function Polyline({ coordinates, strokeColor, strokeWidth, lineDashPattern, tappable, onPress }:
-  Pick<MapPolylineProps, "coordinates" | "strokeColor" | "strokeWidth" | "lineDashPattern" | "tappable" | "onPress">) {
+export function Polyline({ coordinates, strokeColor, strokeWidth, strokeOpacity, lineDashPattern, tappable, onPress }:
+  Pick<MapPolylineProps, "coordinates" | "strokeColor" | "strokeWidth" | "lineDashPattern" | "tappable" | "onPress"> & { strokeOpacity?: number }) {
   const map = useContext(MapContext);
   const press = useRef(onPress);
   press.current = onPress;
@@ -124,10 +163,10 @@ export function Polyline({ coordinates, strokeColor, strokeWidth, lineDashPatter
   useEffect(() => {
     if (!map) return;
     const line = L.polyline(coordinates.map(toLatLng), {
-      color: strokeColor, weight: strokeWidth, dashArray, interactive: Boolean(tappable), bubblingMouseEvents: false,
+      color: strokeColor, weight: strokeWidth, opacity: strokeOpacity ?? 1, dashArray, interactive: Boolean(tappable), bubblingMouseEvents: false,
     }).addTo(map);
     if (tappable) line.on("click", () => press.current?.({ nativeEvent: { action: "polyline-press" } } as Parameters<NonNullable<typeof onPress>>[0]));
     return () => { line.remove(); };
-  }, [map, coordinates, strokeColor, strokeWidth, dashArray, tappable]);
+  }, [map, coordinates, strokeColor, strokeWidth, strokeOpacity, dashArray, tappable]);
   return null;
 }

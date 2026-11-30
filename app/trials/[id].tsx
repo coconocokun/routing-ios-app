@@ -1,13 +1,12 @@
 import Slider from "@react-native-community/slider";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Platform, Pressable, Text, View } from "react-native";
 import { analysisVersion, analyze, policy, walkDuration } from "../../src/analysis";
 import { Scatter, heatColor, legend } from "../../src/charts";
 import { database, deleteTrial, readTrial, write } from "../../src/db";
 import { exportWalk } from "../../src/export";
-import MapView, { Marker, Polyline, type MapHandle } from "../../src/map";
-import { routeColors, type Point } from "../../src/routes";
+import TrialMap from "../../src/trialMap";
 import { Body, Button, Card, Label, MapAttribution, Metric, Notice, Screen, Title, confirmAction, displayStatus, duration, message, palette, styles } from "../../src/ui";
 import { command } from "../../src/watch";
 
@@ -20,6 +19,7 @@ export default function ReviewTrial() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [walk, setWalk] = useState<Walk | null>();
   const [tab, setTab] = useState<Tab>("Overview");
+  const [replayAt, setReplayAt] = useState<number>();
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [lag, setLag] = useState(0);
@@ -96,7 +96,7 @@ export default function ReviewTrial() {
     {open && <Button title="Open current walk" onPress={() => router.replace({ pathname: "/navigate", params: { id } })} />}
     <View style={styles.row}>
       {tabs.map((name) => <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: tab === name }}
-        onPress={() => setTab(name)} style={{ paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10,
+        onPress={() => { setReplayAt(undefined); setTab(name); }} style={{ paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10,
           backgroundColor: tab === name ? palette.green : palette.mint }}>
         <Text style={{ color: tab === name ? "white" : palette.green, fontWeight: "700" }}>{name}</Text>
       </Pressable>)}
@@ -130,7 +130,8 @@ export default function ReviewTrial() {
         <Button title="Delete trial" onPress={remove} secondary disabled={busy} />
       </>}
     </>}
-    {(tab === "Replay" || tab === "HR map") && <TraceView key={tab} walk={walk} data={analysis} heat={tab === "HR map"} />}
+    {(tab === "Replay" || tab === "HR map") && <TraceView key={tab} walk={walk} data={analysis} heat={tab === "HR map"}
+      replayAt={replayAt} onReplay={(time) => { setReplayAt(time); setTab("Replay"); }} />}
     {tab === "HR vs distance" && <Card>
       <Label>Heart rate by distance walked</Label>
       <Scatter xTitle="Observed distance (m)" yTitle="Heart rate (bpm)" points={aligned.flatMap((sample) =>
@@ -168,17 +169,19 @@ export default function ReviewTrial() {
 }
 
 type Analysis = ReturnType<typeof analyze>;
-function TraceView({ walk, data, heat }: { walk: Walk; data: Analysis; heat: boolean }) {
-  const map = useRef<MapHandle>(null);
+function TraceView({ walk, data, heat, replayAt, onReplay }: {
+  walk: Walk; data: Analysis; heat: boolean; replayAt?: number; onReplay: (time: number) => void;
+}) {
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState(1);
   const [follow, setFollow] = useState(false);
-  const [inspection, setInspection] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState<number>();
   const start = walk.trial.phone_started_at_ms ?? data.trace[0]?.observed_at_ms ?? 0;
   const stop = walk.trial.phone_stopped_at_ms ?? data.trace.at(-1)?.observed_at_ms ?? start;
   const total = Math.max(0, stop - start);
-  const [elapsed, setElapsed] = useState(0);
-  const time = start + elapsed;
+  const [elapsed, setElapsed] = useState(() => Math.max(0, Math.min(total, (replayAt ?? start) - start)));
+  const selected = selectedIndex === undefined ? undefined : data.traceSegments[selectedIndex];
+  const time = selected?.midpointMs ?? start + elapsed;
   const cursor = data.interpolate(time);
   useEffect(() => {
     if (!playing) return;
@@ -190,39 +193,22 @@ function TraceView({ walk, data, heat }: { walk: Walk; data: Analysis; heat: boo
     sample.meters !== null && (!best || Math.abs(sample.time - time) < Math.abs(best.time - time)) ? sample : best, null);
   const accuracy = data.trace.reduce<(typeof data.trace)[number] | null>((best, row) =>
     !best || Math.abs(row.observed_at_ms - time) < Math.abs(best.observed_at_ms - time) ? row : best, null);
-  const tracePaths = useMemo(() => {
-    type Path = { points: Point[]; color: string; min: number | null; max: number | null; last: Point };
-    const paths: Path[] = [];
-    for (const segment of data.traceSegments) {
-      const color = heat ? heatColor(segment.bpm) : palette.green;
-      const prior = paths.at(-1);
-      if (prior && prior.color === color && prior.last === segment.start) {
-        prior.points.push(segment.end); prior.last = segment.end;
-        if (segment.bpm !== null) { prior.min = Math.min(prior.min ?? Infinity, segment.bpm); prior.max = Math.max(prior.max ?? 0, segment.bpm); }
-      } else paths.push({ points: [segment.start, segment.end], color, min: segment.bpm, max: segment.bpm, last: segment.end });
-    }
-    return paths;
-  }, [data.traceSegments, heat]);
   return <Card>
     <Label>{heat ? "Observed heart rate (bpm)" : "Trace replay"}</Label>
-    {data.trace.length ? <View style={styles.map}><MapView ref={map} style={{ flex: 1 }}
-      initialRegion={{ ...walk.route.geometry[0], latitudeDelta: 0.012, longitudeDelta: 0.012 }}
-      region={follow && cursor && !heat ? { ...cursor.point, latitudeDelta: 0.004, longitudeDelta: 0.004 } : undefined}
-      onMapReady={() => map.current?.fitToCoordinates([...walk.route.geometry, ...data.trace.map((fix) => fix.point)],
-        { animated: false, edgePadding: { left: 25, right: 25, top: 30, bottom: 30 } })}>
-      <Polyline coordinates={walk.route.geometry} strokeColor={routeColors[walk.route.labels[0]]} strokeWidth={3} lineDashPattern={[6, 5]} />
-      {tracePaths.map((path, i) => <Polyline key={i} coordinates={path.points} strokeWidth={5} strokeColor={path.color}
-        tappable={heat} onPress={() => setInspection(path.min === null || path.max === null ? "No reliable HR for this segment." :
-          path.min === path.max ? `${number(path.min)} bpm` : `${number(path.min)}–${number(path.max)} bpm on this segment`)} />)}
-      {!heat && cursor && <Marker coordinate={cursor.point} pinColor={palette.green} title="Replay position" />}
-    </MapView></View> : <Body>No usable GPS fixes for this trial.</Body>}
+    {data.trace.length ? <TrialMap route={walk.route} trace={data.trace} segments={data.traceSegments}
+      cursor={(!heat || selected) ? cursor?.point : undefined} follow={follow}
+      onSelectSegment={heat ? setSelectedIndex : undefined} /> : <Body>No usable GPS fixes for this trial.</Body>}
     {data.trace.length > 0 && !walk.routes.demo && <MapAttribution />}
     {heat ? <>
       <View style={styles.row}>{legend.map(([value, label]) => <View key={label} style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
         <View style={{ width: 11, height: 11, backgroundColor: heatColor(value), borderRadius: 3 }} /><Body>{label}</Body>
       </View>)}</View>
       <Body>Same scale across trials. Colors use nearby observed readings within {policy.heatMs / 1000} s of both segment ends.</Body>
-      {inspection && <Body>{inspection}</Body>}
+      {selected ? <>
+        <Body>{duration(Math.max(0, selected.midpointMs - start))} into the walk · {selected.bpm === null ?
+          "No reliable HR for this segment" : `${number(selected.bpm)} bpm observed`}</Body>
+        <Button title="Replay this segment" secondary onPress={() => onReplay(selected.midpointMs)} />
+      </> : data.traceSegments.length > 0 && <Body>Tap a segment to inspect its reading and open it in replay.</Body>}
     </> : <>
       {Platform.OS === "web"
         ? <input type="range" aria-label="Replay time" value={elapsed} min={0} max={Math.max(1, total)}

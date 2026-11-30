@@ -10,6 +10,7 @@ import { canonicalSamples, manifestMatches, readBatch, readEnvelope, readManifes
 import { demoRoutes, distance, scoreRoutes, walkingCost } from "../src/routes.ts";
 import { findStudyRoutes } from "../src/routeSearch.ts";
 import { requestRoutes } from "../src/routing.ts";
+import { traceLines } from "../src/trialMapData.ts";
 
 const epoch = 1795417200000;
 const session = "1e1c47b3-5e8f-47d2-9ac1-4dfe261431f7";
@@ -299,6 +300,14 @@ test("clock-aligned HR follows observed distance and gaps stay unpaired", () => 
   equal(result.summary.gpsBreakCount, 1);
   equal(result.traceSegments[2].bpm, null);
   equal(analyze(gps, [hr(1, 8)], [], route).aligned[0].meters, null);
+});
+
+test("trial map leaves GPS gaps open and uses a replayable time for each segment", () => {
+  const gps = [fix(0, 0, 1), fix(5, 0.03, 2), fix(10, 0.06, 3), fix(40, 0.06, 4), fix(45, 0.09, 5)];
+  const { trace, traceSegments, interpolate } = analyze(gps, [hr(1, 8)], [clock], route);
+  deepEqual(traceLines(traceSegments), [trace.slice(0, 3).map((fix) => fix.point), trace.slice(3).map((fix) => fix.point)]);
+  deepEqual(traceSegments.map((segment) => segment.midpointMs - epoch), [2500, 7500, 42500]);
+  for (const { midpointMs } of traceSegments) ok(interpolate(midpointMs)?.interpolated);
 });
 
 test("pauses and low-accuracy fixes stay flagged; deviations have missing grade", () => {
