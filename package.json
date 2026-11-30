@@ -8,6 +8,7 @@
     "web": "expo start --web --localhost",
     "prebuild:ios": "node scripts/stage-watch.cjs && expo prebuild --platform ios",
     "ios": "node scripts/run-ios.cjs",
+    "ios:release": "node scripts/run-ios.cjs --configuration Release --no-bundler",
     "typecheck": "tsc --noEmit",
     "test": "node tests/study.test.mjs"
   },

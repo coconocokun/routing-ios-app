@@ -1,6 +1,6 @@
 # Walking Study
 
-Expo SDK 58 development project for planning walks, recording GPS and reviewing local trials. The iPhone build supports background GPS and optional heart-rate recording with Apple Watch.
+Expo SDK 58 app for planning walks, recording GPS and reviewing local trials. The iPhone build supports background GPS and optional heart-rate recording with Apple Watch.
 
 ## Test in a browser
 
@@ -15,21 +15,32 @@ Open the localhost URL printed by Expo. Choose **Plan a new walk → Explore dem
 
 For a live GPS-only test, set the start and destination by searching or tapping the map. The start also supports **Use current location**. Once the routes appear, select one in the bottom sheet, authorize recording, enter an optional trial label, and select **Start navigation**. Grant location access when prompted and keep the tab open and visible during the walk. Use localhost or HTTPS for browser location access. Live planning requires internet access and providers that allow browser requests.
 
-## Build on macOS
+## Install the standalone iPhone build
 
-Use Node 22.13 or later, Xcode with the iOS 27 SDK and CocoaPods. Keep this directory alongside [watch_app](../watch_app/README.md). Set `WALKING_STUDY_APPLE_TEAM_ID` to your Apple development team ID in the terminal or in `.env.local` before prebuild.
+Use Node 22.13 or later, Xcode with the iOS 27 SDK, and CocoaPods. Keep this directory alongside the Watch project. Add your Apple account in Xcode and set `WALKING_STUDY_APPLE_TEAM_ID` to your signing team ID in the terminal or in `.env.local`. Connect and unlock the iPhone, trust the Mac, and enable Developer Mode. [Watch project](../watch_app/README.md)
 
 ```sh
 npm ci
-npm run prebuild:ios -- --clean
-npm run ios -- --device
+npm run ios:release -- --device
 ```
 
-The build scripts stage the Watch source into `targets/walk` and generate an embedded `WalkingStudyWatch` target. If Xcode prompts for signing, select the same team for the phone and Watch targets. Use the iPhone Watch app to install the companion if it does not install automatically. For a subsequent development session, start Metro with `npm start`. An Expo development build supplies the local WatchConnectivity module and background GPS capabilities.
+Select the physical iPhone when prompted, or pass its name after `--device`. The Release build embeds the JavaScript and assets in the signed app. After installation, open **Walking Study** from the iPhone Home Screen with Metro stopped and the phone disconnected from the Mac. Live route planning, place search, and basemap tiles still use internet providers. Local trials can be opened without a server.
+
+The local install uses an Xcode development provisioning profile. Rebuild and reinstall with a renewed profile when it expires.
+
+The build scripts stage the Watch source into `targets/walk` and embed `WalkingStudyWatch`. Use the same signing team for both targets. Use the iPhone Watch app to install the companion if it does not install automatically.
 
 GPS-only tests are the default. When the paired companion is installed, turn on **Record heart rate with Apple Watch** during setup to run a paired trial.
 
-The development bundle IDs are `org.walkingstudy.phone` and `org.walkingstudy.phone.watchkitapp`. If your team needs different IDs, change the phone ID in `app.config.js` and the matching value in the Watch source `Info.plist` before regenerating the project.
+Debug and Release use the bundle IDs `org.walkingstudy.phone` and `org.walkingstudy.phone.watchkitapp`. A Release install signed by the same team replaces the Debug app in place and keeps its local trials. If your team needs different IDs, change the phone ID in `app.config.js` and the matching value in the Watch source `Info.plist` before regenerating the project.
+
+## Develop on an iPhone
+
+```sh
+npm run ios -- --device
+```
+
+For subsequent development sessions, start Metro with `npm start`. After changing native configuration, regenerate the iOS project with `npm run prebuild:ios -- --clean`, then rebuild.
 
 ## Routing and map data
 
