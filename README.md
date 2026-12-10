@@ -4,43 +4,46 @@ Expo SDK 58 app for planning walks, recording GPS and reviewing local trials. Th
 
 ## Test in a browser
 
-Use Node 22.13 or later.
+Use Node 22.13 or later and pnpm.
 
 ```sh
-npm ci
-npm run web
+pnpm install --frozen-lockfile
+pnpm web
 ```
 
 Open the localhost URL printed by Expo. Choose **Plan a new walk → Explore demo routes** to test route comparison, trial history, replay, HR charts and ZIP downloads without granting location access. Trials are saved in browser storage for that origin.
 
 For a live GPS-only test, set the start and destination by searching or tapping the map. The start also supports **Use current location**. Once the routes appear, select one in the bottom sheet, authorize recording, enter an optional trial label, and select **Start navigation**. Grant location access when prompted and keep the tab open and visible during the walk. Use localhost or HTTPS for browser location access. Live planning requires internet access and providers that allow browser requests.
 
-## Install the standalone iPhone build
+## Install the standalone iPhone and Apple Watch build
 
-Use Node 22.13 or later, Xcode with the iOS 27 SDK, and CocoaPods. Keep this directory alongside the Watch project. Add your Apple account in Xcode and set `WALKING_STUDY_APPLE_TEAM_ID` to your signing team ID in the terminal or in `.env.local`. Connect and unlock the iPhone, trust the Mac, and enable Developer Mode. [Watch project](../watch_app/README.md)
+Use macOS with Node 22.13 or later, pnpm, Xcode with the iOS 27 SDK (and watchOS 11+ support), and CocoaPods. Keep this directory alongside the Watch project. Add your Apple account in Xcode and set `WALKING_STUDY_APPLE_TEAM_ID` to your signing team ID in the terminal or in `.env.local`. Connect and unlock the paired iPhone, trust the Mac, and enable **Developer Mode** on **both** the iPhone and the paired Apple Watch. [Watch project](../watch_app/README.md)
 
 ```sh
-npm ci
-npm run ios:release -- --device
+pnpm install --frozen-lockfile
+pnpm prebuild:ios --clean   # required on first native build or after Watch file/config changes
+pnpm ios:release --device
 ```
 
-Select the physical iPhone when prompted, or pass its name after `--device`. The Release build embeds the JavaScript and assets in the signed app. After installation, open **Walking Study** from the iPhone Home Screen with Metro stopped and the phone disconnected from the Mac. Live route planning, place search, and basemap tiles still use internet providers. Local trials can be opened without a server.
+Select the physical iPhone when prompted, or pass its name after `--device`. Running `pnpm ios:release --device` builds **both** the iPhone app and the embedded watchOS 11+ companion (`WalkingStudyWatch`) in Release mode in a single build, with JavaScript and assets bundled and Metro disabled. (Running `pnpm ios:release --device` from `watch_app` runs this same Release build.)
 
-The local install uses an Xcode development provisioning profile. Rebuild and reinstall with a renewed profile when it expires.
+Before building, the build scripts copy Watch source files from `../watch_app/targets/walk` into `targets/walk`, so edits to existing Swift files are picked up automatically. Edit Watch source in `watch_app/targets/walk`, and rerun `pnpm prebuild:ios --clean` after adding or removing Watch source files or changing native/target configuration (`app.config.js`, `WALKING_STUDY_APPLE_TEAM_ID`, `expo-target.config.js`, or the Watch `Info.plist`).
 
-The build scripts stage the Watch source into `targets/walk` and embed `WalkingStudyWatch`. Use the same signing team for both targets. Use the iPhone Watch app to install the companion if it does not install automatically.
+Use the same signing team for both targets. If Xcode has not created provisioning profiles for both targets yet, open `ios/*.xcworkspace` in Xcode to verify automatic signing and HealthKit capability on both targets. The local install uses an Xcode development provisioning profile; rebuild and reinstall with a renewed profile when it expires.
 
-GPS-only tests are the default. When the paired companion is installed, turn on **Record heart rate with Apple Watch** during setup to run a paired trial.
+After installation, you can stop Metro and disconnect the iPhone from the Mac, then open **Walking Study** from the iPhone Home Screen. Live route planning, place search, and basemap tiles still use internet providers; local trials can be opened without a server. If **Walking Study** does not install automatically on the Apple Watch, open the **Watch** app on the iPhone and install it manually.
 
-Debug and Release use the bundle IDs `org.walkingstudy.phone` and `org.walkingstudy.phone.watchkitapp`. A Release install signed by the same team replaces the Debug app in place and keeps its local trials. If your team needs different IDs, change the phone ID in `app.config.js` and the matching value in the Watch source `Info.plist` before regenerating the project.
+GPS-only tests are the default. To test paired heart-rate recording on real devices, open **Walking Study** on the Apple Watch and iPhone, turn on **Record heart rate with Apple Watch** during walk setup on the iPhone, start the trial, and confirm **Start walk** on the Watch. Grant HealthKit permissions on the Watch (heart-rate reading and walking workout saving) and location permissions on the iPhone.
+
+Debug and Release use the bundle IDs `org.walkingstudy.phone` and `org.walkingstudy.phone.watchkitapp`. A Release install signed by the same team replaces the Debug app in place and keeps its local trials. If your team needs different IDs, change the phone ID in `app.config.js` and the matching `WKCompanionAppBundleIdentifier` value in `../watch_app/targets/walk/Info.plist`, then rerun `pnpm prebuild:ios --clean` before rebuilding.
 
 ## Develop on an iPhone
 
 ```sh
-npm run ios -- --device
+pnpm ios --device
 ```
 
-For subsequent development sessions, start Metro with `npm start`. After changing native configuration, regenerate the iOS project with `npm run prebuild:ios -- --clean`, then rebuild.
+For subsequent development sessions, start Metro with `pnpm start`. After changing native configuration, regenerate the iOS project with `pnpm prebuild:ios --clean`, then rebuild.
 
 ## Routing and map data
 
@@ -63,10 +66,10 @@ The full ZIP contains exact coordinates and timestamps. The reduced ZIP omits ex
 ## Verification
 
 ```sh
-npm run typecheck
-npm test
-npx expo export --platform web
-npx expo export --platform ios --no-bytecode
+pnpm typecheck
+pnpm test
+pnpm exec expo export --platform web
+pnpm exec expo export --platform ios --no-bytecode
 ```
 
 The fixtures cover signed grade, graph-based route search, pedestrian access, missing elevation, manifest integrity, UTC clock alignment, pauses and GPS/HR gaps. Paired-device verification requires signed builds and physical hardware. Before participant use, verify screen-lock GPS, permission denial, a 30–60 minute Watch workout, disconnect and delayed sync, app relaunch, and export round trips under the approved study protocol.
